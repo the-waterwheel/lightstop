@@ -30,15 +30,17 @@ internal class FlashExposureRepository(context: Context) {
 
     private fun read(prefix: String, normalIso: Int): FlashConfiguration {
         val auto = preferences.getBoolean("${prefix}auto_distance", true)
+        val manualDistanceRequired = preferences.getBoolean("${prefix}manual_distance_required", false)
         return FlashConfiguration(
             guideNumber = preferences.getFloat("${prefix}guide_number", 100f).toDouble(),
             guideNumberReferenceIso = preferences.getInt("${prefix}guide_number_reference_iso", 100),
             iso = preferences.getInt("${prefix}iso", normalIso),
             powerDenominator = preferences.getInt("${prefix}power_denominator", 1),
             lossStops = preferences.getFloat("${prefix}loss_stops", 0f).toDouble(),
-            distanceMeters = if (auto) null else {
+            distanceMeters = if (auto || manualDistanceRequired) null else {
                 preferences.getFloat("${prefix}distance_meters", 2f).toDouble()
             },
+            manualDistanceRequired = manualDistanceRequired,
         ).normalized()
     }
 
@@ -50,6 +52,7 @@ internal class FlashExposureRepository(context: Context) {
             .putInt("${prefix}power_denominator", value.powerDenominator)
             .putFloat("${prefix}loss_stops", value.lossStops.toFloat())
             .putBoolean("${prefix}auto_distance", value.isAutoDistance)
+            .putBoolean("${prefix}manual_distance_required", value.manualDistanceRequired)
             .putFloat("${prefix}distance_meters", (value.distanceMeters ?: 2.0).toFloat())
             .apply()
     }

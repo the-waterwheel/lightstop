@@ -127,6 +127,11 @@ class InstrumentView(
     }
 
     internal fun setAppliedReciprocity(method: ReciprocityMethod?) {
+        if (method != null) {
+            // Do not feed a frame of the outgoing flash animation into the film correction.
+            evAnimator?.cancel()
+            animatedEv100 = Double.NaN
+        }
         exposureRenderer.setAppliedReciprocity(method)
         invalidate()
     }
@@ -509,7 +514,7 @@ class InstrumentView(
             exposureLockSliderFraction =
                 if (state.exposureLockMode == ExposureLockMode.APERTURE) 0f else 1f
         }
-        exposureRenderer.draw(canvas, g, centers, exposureLockSliderFraction)
+        exposureRenderer.draw(canvas, g, centers, exposureLockSliderFraction, state.currentFlashAdjustment().isCompensated)
     }
 
     fun currentApertureCoordinate(): Double = InstrumentPresentation.exposureCenters(

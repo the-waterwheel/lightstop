@@ -542,9 +542,7 @@ class MeterState(context: Context) {
         get() = sceneEv100?.plus(automaticMeteringReductionEv)?.minus(exposureCompEv)
 
     val effectiveEv100: Double?
-        get() = ambientEffectiveEv100?.let { ambient ->
-            ambient + currentFlashAdjustment().compensationStops
-        }
+        get() = flashExposure(normalFlashMeterInput()).ev100
 
     init {
         // Older builds stored coordinates derived from rounded display labels (for example
@@ -571,18 +569,21 @@ class MeterState(context: Context) {
     internal fun currentFlashAdjustment(): FlashAdjustment {
         val configuration = appliedFlashConfiguration
             ?: return FlashAdjustment(0.0, null, null, FlashAdjustmentStatus.INVALID)
-        return FlashExposureMath.adjustment(
-            configuration = configuration,
-            autofocusDistanceMeters = distanceMeasurementState.effectiveMetersForFlash,
-            distanceMeasurementState = distanceMeasurementState,
-            meteringIso = configuration.iso,
-            ambientEv100 = ambientEffectiveEv100,
-            exposureCompensationEv = exposureCompEv,
-            lockMode = exposureLockMode,
-            lockedApertureStop = lockedApertureStop,
-            lockedShutterLogSeconds = lockedShutterLogSeconds,
-        )
+        return normalFlashMeterInput().adjustment(configuration, distanceMeasurementState)
     }
+
+    internal fun normalFlashMeterInput(): FlashMeterInput =
+        FlashMeterInput(
+            ambientEv100 = ambientEffectiveEv100,
+            iso = iso,
+            lockMode = exposureLockMode,
+            apertureCoordinate = lockedApertureStop,
+            shutterCoordinate = lockedShutterLogSeconds,
+            exposureCompensationEv = exposureCompEv,
+        )
+
+    internal fun flashExposure(input: FlashMeterInput): FlashMeterExposure =
+        input.exposure(appliedFlashConfiguration?.let { input.adjustment(it, distanceMeasurementState) })
 
     fun selectFrame(index: Int) {
         frameIndex = index.coerceIn(0, FrameFormat.ALL.lastIndex)

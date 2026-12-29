@@ -24,6 +24,8 @@ internal object InstrumentStyle {
     fun secondary(dark: Boolean) = if (dark) Color.rgb(160, 160, 154) else Color.rgb(112, 112, 106)
     // Quiet surfaces for Clear and the record workspace; photographic overlays stay separate.
     fun accent(dark: Boolean) = if (dark) Color.rgb(240, 132, 137) else red
+    fun flashCompensatedValue(darkSurface: Boolean) =
+        if (darkSurface) Color.rgb(98, 158, 234) else Color.rgb(24, 66, 131)
     fun accentSurface(dark: Boolean) = if (dark) Color.rgb(49, 30, 32) else Color.rgb(248, 235, 234)
     fun hairline(dark: Boolean) = if (dark) Color.rgb(48, 48, 45) else Color.rgb(229, 229, 224)
     // Authored black-and-white tool artwork needs a middle-gray backing in either theme.

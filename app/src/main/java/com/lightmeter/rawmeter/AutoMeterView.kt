@@ -60,6 +60,8 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
     var onResumeMetering:(()->Unit)?=null
     var onOrientation:(()->Unit)?=null
     var onOptionsChanged:(()->Unit)?=null
+    internal var onFlashExposureRequested: (() -> Unit)? = null
+    internal var flashExposureProvider: (() -> FlashMeterExposure)? = null
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val chrome=PanelChrome()
     private val distanceRenderer = MeterDistanceRenderer(state)
@@ -71,6 +73,9 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
     private val modeGuide = ModeGuidePulse()
     private val reels=List(3){RollingParameterWindow()}
     private val reelFormats=List<(Double)->String>(3){index->{value->formatParameter(index,value)}}
+    private val flashShutterFormat: (Double) -> String = { coordinate ->
+        ExposureMath.formatShutter(ExposureMath.shutterValueForCoordinate(-coordinate, state.shutterStep))
+    }
     private val animationInvalidation:()->Unit={postInvalidateOnAnimation()}
     private val scratch=RectF()
     private var cachedGeometry:AutoMeterGeometry?=null
@@ -116,11 +121,11 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
     }
     internal fun settingsPanel():RectF {
         val g=geometry()
-        return RectF(g.parameters.left,if(width>height)g.status.top else g.settingsBar.top-185*d,
+        return RectF(g.parameters.left,if(width>height)g.status.top else g.settingsBar.top-216*d,
             g.parameters.right,g.settingsBar.top-5*d)
     }
     internal fun settingRow(index:Int):RectF {
-        val panel=settingsPanel();val row=panel.height()/5
+        val panel=settingsPanel();val row=panel.height()/SETTING_COUNT
         return RectF(panel.left,panel.top+index*row,panel.right,panel.top+(index+1)*row)
     }
     internal fun formatOptionRects():List<RectF> {
@@ -143,6 +148,7 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
     }
     override fun onDraw(canvas:Canvas) {
         val g=geometry();val motion=clearMotion;val frame=motion?.preview?:g.preview
+        val flash = flashExposureProvider?.invoke()
         state.viewfinderAspect=frame.width()/frame.height().coerceAtLeast(1f)
         if(motion==null) {
             ViewfinderOverlay.outside(canvas,g.preview,width,height,surface,d)
@@ -174,7 +180,8 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
                 else->l("持续测光 · 全局","Live · Global")
             }
             val source=session.reading?.source?.let {if(it==MeteringSource.YUV_PREVIEW)"YUV" else if(it==MeteringSource.RAW)"RAW" else "ISP"}?:"…"
-            val ev=session.reading?.sceneEv100?.let{"EV100 ${String.format(Locale.US,"%.1f",it)}"}?:"EV100 —"
+            val readoutEv = flash?.ev100.takeIf { flash?.isCompensated == true } ?: session.reading?.sceneEv100
+            val ev=readoutEv?.let{"EV100 ${String.format(Locale.US,"%.1f",it)}"}?:"EV100 —"
             val stacked=width>height
             val statusColor=if(session.locked||session.error!=null)InstrumentStyle.accent(state.isDarkMode) else ink
             paint.style=Paint.Style.FILL;paint.color=statusColor
@@ -184,21 +191,27 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
             scratch.set(if(stacked)g.status.left+12*d else g.status.centerX(),if(stacked)g.status.centerY() else g.status.top,g.status.right,g.status.bottom)
             if(stacked||session.error==null)text(canvas,"$source · $ev",scratch,10f,InstrumentStyle.secondary(state.isDarkMode),align=if(stacked)Paint.Align.LEFT else Paint.Align.RIGHT)
         }
-        val values=AutoMeterControls.coordinates(state,session)
+        val values=AutoMeterControls.coordinates(state,session,flash)
         val captions=if(session.showInterfaceText)listOf(l("EV 曝光补偿","EV COMP"),l("光圈","APERTURE"),l("快门","SHUTTER")) else listOf("EV","f","s")
         for(index in 0..2) {
             val rect=parameterRect(index)
             val fixed=index==1&&state.exposureLockMode==ExposureLockMode.APERTURE || index==2&&state.exposureLockMode==ExposureLockMode.SHUTTER
+            val compensated = index != 0 && !fixed && flash?.isCompensated == true
             chrome.card(canvas,rect,d,state.isDarkMode)
             scratch.set(rect.left+5*d,rect.top+4*d,rect.right-5*d,rect.top+17*d)
             text(canvas,captions[index],scratch,8.5f,if(fixed)InstrumentStyle.accent(state.isDarkMode) else InstrumentStyle.secondary(state.isDarkMode))
             scratch.set(rect.left+2*d,rect.top+18*d,rect.right-2*d,rect.bottom-8*d)
             paint.style=Paint.Style.FILL;paint.color=if(fixed)InstrumentStyle.accentSurface(state.isDarkMode) else InstrumentStyle.panel(state.isDarkMode)
             canvas.drawRoundRect(rect.left+5*d,scratch.centerY()-13*d,rect.right-5*d,scratch.centerY()+13*d,7*d,7*d,paint)
-            // A shutter reel has discrete labelled positions. Keep the live EV precise, but
-            // anchor all three labels to the same nominal stops used by Normal and Zone.
-            val displayValue=values[index]?.let {if(index==2)-ExposureMath.nearestShutterLogSeconds(-it,state.shutterStep) else it}
-            reels[index].draw(canvas,scratch,displayValue,AutoMeterControls.interval(state,index),d,ink,reelFormats[index],animationInvalidation)
+            // Flash can require a faster shutter than the last selectable tick. Show the
+            // calculated time in the center only, without adding out-of-range dial positions.
+            val displayValue=values[index]?.let {
+                if(index==2 && !compensated)-ExposureMath.nearestShutterLogSeconds(-it,state.shutterStep) else it
+            }
+            val valueColor = if (compensated) InstrumentStyle.flashCompensatedValue(state.isDarkMode) else ink
+            reels[index].draw(canvas,scratch,displayValue,AutoMeterControls.interval(state,index),d,ink,
+                reelFormats[index],animationInvalidation,centerColor=valueColor,
+                centerFormat=if(index==2 && compensated) flashShutterFormat else reelFormats[index])
             if(fixed) {
                 paint.style=Paint.Style.FILL;paint.color=InstrumentStyle.accent(state.isDarkMode)
                 canvas.drawRoundRect(rect.centerX()-6*d,rect.bottom-4*d,rect.centerX()+6*d,rect.bottom-2*d,d,d,paint)
@@ -260,13 +273,20 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
         canvas.restoreToCount(layer)
         if (guide != null) invalidateModeGuide()
     }
+    private fun settingsLabel(index: Int): String = when (index) {
+        0 -> l("曝光模拟", "Exposure simulation")
+        1 -> l("自动持续测光", "Continuous metering")
+        2 -> l("自动测光频率", "Metering frequency")
+        3 -> l("界面文字显示", "Interface text")
+        4 -> l("平滑测光", "Smooth metering")
+        else -> l("闪光曝光", "Flash exposure")
+    }
+
     private fun drawSettings(canvas:Canvas) {
         val panel=settingsPanel()
         canvas.save();canvas.clipRect(panel.left,panel.bottom-panel.height()*settingsFraction,panel.right,panel.bottom)
         chrome.card(canvas,panel,d,state.isDarkMode)
-        val labels=listOf(l("曝光模拟","Exposure simulation"),l("自动持续测光","Continuous metering"),l("自动测光频率","Metering frequency"),
-            l("界面文字显示","Interface text"),l("平滑测光","Smooth metering"))
-        for(index in 0..4) {
+        for(index in 0 until SETTING_COUNT) {
             val row=settingRow(index)
             val enabled=!session.rawPending&&(index!=2||session.continuousMetering)
             val color=if(enabled)ink else InstrumentStyle.secondary(state.isDarkMode)
@@ -276,10 +296,12 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
                 canvas.drawLine(row.left+14*d,row.top,row.right-14*d,row.top,paint)
             }
             scratch.set(row.left+10*d,row.top,row.left+labelWidth,row.bottom)
-            text(canvas,labels[index],scratch,11f,color,align=Paint.Align.LEFT)
+            text(canvas,settingsLabel(index),scratch,11f,color,align=Paint.Align.LEFT)
             scratch.set(row.left+labelWidth,row.top,row.right-10*d,row.bottom)
             if(index==2)text(canvas,"−  ${frequencyLabel()}  +",scratch,10f,color,true)
-            else {
+            else if (index == FLASH_SETTING) {
+                text(canvas, "›", scratch, 15f, color, align = Paint.Align.RIGHT)
+            } else {
                 val active=when(index){0->session.simulation;1->session.continuousMetering;3->session.showInterfaceText;else->session.smoothMetering}
                 chrome.toggle(canvas,row.right-30*d,row.centerY(),d,state.isDarkMode,active,enabled)
             }
@@ -296,8 +318,8 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
             else CanvasAccessibilityHelper.VirtualNode(index,rect,labels[index],enabled=!session.rawPending||index==6||index==7&&session.locked)
         }
         val formats=if(formatMenuOpen)formatOptionRects().mapIndexed{index,rect->CanvasAccessibilityHelper.VirtualNode(40+index,rect,viewfinderControls.label(index),enabled=!session.rawPending)} else emptyList()
-        return formats+(if(settingsExpanded)(0..4).map {index->CanvasAccessibilityHelper.VirtualNode(20+index,settingRow(index),
-                listOf(l("曝光模拟","Exposure simulation"),l("自动持续测光","Continuous metering"),l("测光频率","Frequency"),l("界面文字","Interface text"),l("平滑测光","Smooth metering"))[index],
+        return formats+(if(settingsExpanded)(0 until SETTING_COUNT).map {index->CanvasAccessibilityHelper.VirtualNode(20+index,settingRow(index),
+                settingsLabel(index),
                 enabled=!session.rawPending&&(index!=2||session.continuousMetering))} else emptyList())+controls
     }
     private fun parameterRect(index:Int):RectF {
@@ -317,7 +339,7 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
             }
         }
         if(event.actionMasked==MotionEvent.ACTION_DOWN && settingsFraction>0f && settingsPanel().contains(event.x,event.y)) {
-            settingsTouch=true;settingTarget=if(settingsExpanded&&settingsFraction>.95f)(0..4).firstOrNull{settingRow(it).contains(event.x,event.y)}?:-1 else -1
+            settingsTouch=true;settingTarget=if(settingsExpanded&&settingsFraction>.95f)(0 until SETTING_COUNT).firstOrNull{settingRow(it).contains(event.x,event.y)}?:-1 else -1
             downX=event.x;downY=event.y;return true
         }
         if(settingsTouch) {
@@ -366,7 +388,7 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
                     if(moved||abs(event.y-downY)>touchSlop) {
                         moved=true;remainder+=(lastY-event.y)/(24*d);lastY=event.y
                         val detents=remainder.toInt()
-                        if(detents!=0){AutoMeterControls.adjust(state,session,down-3,detents);remainder-=detents;performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);changed(false)}
+                        if(detents!=0){AutoMeterControls.adjust(state,session,down-3,detents,flashExposureProvider?.invoke());remainder-=detents;performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);changed(false)}
                     }
                 } else if(down>=0&&!targets()[down].contains(event.x,event.y))down=-1
                 return true
@@ -397,7 +419,7 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
     private fun activate(action:Int) {
         if(clearMotion!=null)return
         if(action in 40..40+FrameFormat.ALL.size){if(!session.rawPending)selectFormat(action-40);return}
-        if(action in 20..24){activateSetting(action-20,settingRow(action-20).right);return}
+        if(action in 20 until 20+SETTING_COUNT){activateSetting(action-20,settingRow(action-20).right);return}
         if(action==6){setSettingsExpanded(!settingsExpanded);return}
         if(action==7){if(!session.rawPending||session.locked)onRaw?.invoke();return}
         if(session.rawPending)return
@@ -419,6 +441,11 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
     }
     private fun activateSetting(index:Int,x:Float) {
         if(session.rawPending||index==2&&!session.continuousMetering)return
+        if (index == FLASH_SETTING) {
+            closeTransientUi()
+            onFlashExposureRequested?.invoke()
+            return
+        }
         when(index) {
             0->session.simulation=!session.simulation
             1->{session.continuousMetering=!session.continuousMetering;if(session.continuousMetering)session.unlock()}
@@ -431,6 +458,11 @@ internal class AutoMeterView(context:Context,private val state:MeterState,val se
             4->{session.smoothMetering=!session.smoothMetering;if(session.smoothMetering&&!preferences.suppressSmoothNotice)showSmoothNotice()}
         }
         preferences.save(session);onOptionsChanged?.invoke();invalidate()
+    }
+
+    private companion object {
+        const val FLASH_SETTING = 5
+        const val SETTING_COUNT = FLASH_SETTING + 1
     }
     private fun showSmoothNotice() {
         val checkbox=CheckBox(context).apply{text=l("不再提示","Don't show again");setPadding((20*d).toInt(),(8*d).toInt(),(20*d).toInt(),(8*d).toInt())}

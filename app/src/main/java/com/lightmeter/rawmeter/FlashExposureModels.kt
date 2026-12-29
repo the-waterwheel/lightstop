@@ -14,10 +14,14 @@ internal data class FlashConfiguration(
     val iso: Int = 100,
     val powerDenominator: Int = 1,
     val lossStops: Double = 0.0,
-    /** Null selects Camera2 autofocus distance. */
+    /** Null selects Camera2 autofocus distance unless manual input is pending. */
     val distanceMeters: Double? = null,
+    val manualDistanceRequired: Boolean = false,
 ) {
-    val isAutoDistance: Boolean get() = distanceMeters == null
+    val isAutoDistance: Boolean get() = distanceMeters == null && !manualDistanceRequired
+
+    fun withDistance(meters: Double?): FlashConfiguration =
+        copy(distanceMeters = meters, manualDistanceRequired = false).normalized()
 
     fun normalized(): FlashConfiguration = copy(
         guideNumber = guideNumber.takeIf { it.isFinite() }?.coerceIn(1.0, 1000.0) ?: 100.0,
@@ -28,6 +32,7 @@ internal data class FlashConfiguration(
         distanceMeters = distanceMeters
             ?.takeIf { it.isFinite() }
             ?.coerceIn(FlashDistanceScale.minimumMeters, FlashDistanceScale.maximumMeters),
+        manualDistanceRequired = manualDistanceRequired && distanceMeters?.isFinite() != true,
     )
 }
 
@@ -119,6 +124,7 @@ internal object FlashExposureMath {
         lockedShutterLogSeconds: Double,
         distanceMeasurementState: DistanceMeasurementState? = null,
     ): FlashAdjustment {
+        if (configuration.manualDistanceRequired) return invalid(FlashAdjustmentStatus.DISTANCE_UNAVAILABLE)
         val ambient = ambientEv100?.takeIf(Double::isFinite)
             ?: return invalid(FlashAdjustmentStatus.INVALID)
         if (!exposureCompensationEv.isFinite()) return invalid(FlashAdjustmentStatus.INVALID)

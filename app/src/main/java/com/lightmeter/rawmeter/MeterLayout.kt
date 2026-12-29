@@ -3,6 +3,7 @@ package com.lightmeter.rawmeter
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -11,6 +12,7 @@ import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.AttributeSet
 import android.view.TextureView
@@ -39,29 +41,198 @@ class MeterLayout @JvmOverloads constructor(
     private enum class CameraManagementOrigin { SETTINGS, CALIBRATION, PREVIEW_CALIBRATION, VIGNETTING }
     private enum class FilmSelectionTarget { LATITUDE, RECIPROCITY, PARAMETER_RECORD }
     private val automaticDistanceFeedback = AutomaticDistanceFeedback()
+    private var flashFeedbackDialog: AlertDialog? = null
+    private var reportedFlashFailure: String? = null
+    private var flashMeteringError: String? = null
+    private val flashFeedbackCheck = Runnable(::showFlashFeedbackIfNeeded)
 
-    fun cancelAutomaticDistanceNotice() { automaticDistanceFeedback.selected(false) }
+    fun cancelAutomaticDistanceNotice() {
+        removeCallbacks(flashFeedbackCheck)
+        automaticDistanceFeedback.reset()
+    }
+
+    private fun onFlashToolHidden() {
+        // A camera may never issue a second callback. Keep the original deadline alive.
+        if (state.appliedFlashConfiguration != null || flashExposureView.waitingForDistance) {
+            requestFlashFeedback()
+        } else {
+            cancelAutomaticDistanceNotice()
+        }
+        if (!isFlashAutomaticDistanceEnabled() && !depthOfFieldView.isAutomaticDistanceEnabled()) {
+            listener?.onAutomaticDistanceStopped()
+        }
+    }
 
     fun onDistanceStateChanged(distance: DistanceMeasurementState) {
-        if (automaticDistanceFeedback.consumeUnavailable(distance)) {
-            val reason = when (distance.diagnosticReason) {
-                "Fixed-focus lens" -> localized("当前镜头为固定焦点，Auto 测距不可用", "Auto distance unavailable: fixed-focus lens")
-                "CaptureResult has no focus distance" -> localized("当前镜头未提供距离数据，Auto 测距不可用", "Auto distance unavailable: no distance metadata")
-                else -> localized("当前镜头无法自动测距，请使用手动距离", "Auto distance unavailable; select a manual distance")
-            }
-            Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
+        state.distanceMeasurementState = distance
+        requestFlashFeedback()
+    }
+
+    internal fun onFlashMeterReadingChanged() {
+        flashMeteringError = null
+        requestFlashFeedback()
+    }
+
+    internal fun onFlashMeteringError(message: String) {
+        if (state.appliedFlashConfiguration != null || flashExposureView.waitingForDistance) {
+            flashMeteringError = message
+            requestFlashFeedback()
         }
     }
 
     private fun onDistanceSelectionChanged(automatic: Boolean) {
-        automaticDistanceFeedback.selected(automatic)
+        automaticDistanceFeedback.reset()
         if (automatic) {
             // Also starts a sample when the flash tool has not yet been applied.
             listener?.onAutomaticDistanceRequested()
-            onDistanceStateChanged(state.distanceMeasurementState)
         } else if (state.appliedFlashConfiguration?.isAutoDistance != true &&
             !depthOfFieldView.isAutomaticDistanceEnabled()) {
             listener?.onAutomaticDistanceStopped()
+        }
+        requestFlashFeedback()
+    }
+
+    private fun requestFlashFeedback() {
+        removeCallbacks(flashFeedbackCheck)
+        if (isAttachedToWindow) post(flashFeedbackCheck)
+    }
+
+    private fun FlashAdjustment.hasUsableDistance(distance: DistanceMeasurementState): Boolean =
+        effectiveDistanceMeters != null ||
+            (status == FlashAdjustmentStatus.INVALID && distance.effectiveMetersForFlash != null)
+
+    private fun canApplyFlashToMeter(configuration: FlashConfiguration): Boolean {
+        val input = activeFlashMeterInput()
+        val distance = state.distanceMeasurementState
+        val adjustment = input.adjustment(configuration, distance)
+        if (configuration.isAutoDistance && !adjustment.hasUsableDistance(distance)) {
+            flashExposureView.awaitAutomaticDistance()
+            // Count time spent waiting for a RAW capture too. The dialog itself needs a free window.
+            automaticDistanceFeedback.delayUntilFallback(distance.status, false, SystemClock.uptimeMillis())
+            listener?.onAutomaticDistanceRequested()
+            requestFlashFeedback()
+            return false
+        }
+        // Measuring after enabling flash is valid. Reject only a known impossible exposure.
+        if (input.ambientEv100 != null && adjustment.status != FlashAdjustmentStatus.APPLIED) {
+            if (configuration.isAutoDistance && !isFlashAutomaticDistanceEnabled() &&
+                !depthOfFieldView.isAutomaticDistanceEnabled()) listener?.onAutomaticDistanceStopped()
+            showFlashFailure(adjustment.status, null)
+            return false
+        }
+        return true
+    }
+
+    private fun showFlashFeedbackIfNeeded() {
+        if (!hasWindowFocus() || flashFeedbackDialog?.isShowing == true ||
+            isCalibrationOpen || isExposurePreviewCalibrationOpen || isVignettingCalibrationOpen ||
+            isCameraManagementOpen || isCombinationSelectionOpen || isFilmNegativeOpen ||
+            state.measuring || state.meteringInteractionBusy || autoSession.rawPending) return
+
+        val applied = state.appliedFlashConfiguration
+        val automaticEnabled = isFlashAutomaticDistanceEnabled()
+        if (applied == null && !automaticEnabled) {
+            automaticDistanceFeedback.reset()
+            reportedFlashFailure = null
+            return
+        }
+        val input = activeFlashMeterInput()
+        val distance = state.distanceMeasurementState
+        val adjustment = applied?.let { input.adjustment(it, distance) }
+        if (automaticEnabled) {
+            val automatic = applied ?: flashExposureRepository.selected(state.iso)
+            val autoInput = if (flashExposureView.waitingForDistance) input else input.copy(iso = automatic.iso)
+            val autoAdjustment = adjustment ?: autoInput.adjustment(automatic, distance)
+            when (val delay = automaticDistanceFeedback.delayUntilFallback(
+                distance.status, autoAdjustment.hasUsableDistance(distance), SystemClock.uptimeMillis(),
+            )) {
+                0L -> {
+                    switchToManualFlashDistance(automatic, distance)
+                    return
+                }
+                null -> if (flashExposureView.waitingForDistance) {
+                    flashExposureView.applyToMeter()
+                    return
+                }
+                else -> postDelayed(flashFeedbackCheck, delay)
+            }
+        } else {
+            automaticDistanceFeedback.reset()
+        }
+
+        val failure = adjustment?.status?.takeIf {
+            input.ambientEv100 != null &&
+                (it == FlashAdjustmentStatus.FLASH_DOMINATES || it == FlashAdjustmentStatus.INVALID)
+        }
+        val meterError = flashMeteringError.takeIf { applied != null || flashExposureView.waitingForDistance }
+        val failureKey = meterError?.let { "metering:$it" } ?: failure?.name
+        if (failureKey == reportedFlashFailure) return
+        reportedFlashFailure = failureKey
+        showFlashFailure(failure, meterError)
+    }
+
+    private fun showFlashFailure(failure: FlashAdjustmentStatus?, meterError: String?) {
+        val message = if (meterError != null) {
+            localized("本次测光失败，闪光补偿无法更新。", "Metering failed and flash compensation could not be updated.") +
+                "\n\n" + meterError
+        } else when (failure) {
+            FlashAdjustmentStatus.FLASH_DOMINATES -> localized(
+                "当前光圈下，闪光单独已达到或超过目标曝光。请缩小光圈、降低闪光功率或拉远距离。",
+                "At this aperture, flash alone meets or exceeds the target exposure. Stop down, reduce flash power, or increase the distance.",
+            )
+            FlashAdjustmentStatus.INVALID -> localized(
+                "无法用当前读数和闪光设置计算补偿。请检查闪光设置并重新测光。",
+                "The current reading and flash settings cannot produce a correction. Check the flash settings and meter again.",
+            )
+            else -> return
+        }
+        trackFlashFeedback(AppDialogs.builder(context, state)
+            .setTitle(localized("无法补偿闪光曝光", "Flash compensation unavailable"))
+            .setMessage(message)
+            .setPositiveButton(android.R.string.ok, null)
+            .show())
+    }
+
+    private fun switchToManualFlashDistance(
+        configuration: FlashConfiguration,
+        distance: DistanceMeasurementState,
+    ) {
+        automaticDistanceFeedback.reset()
+        val applyOnSave = flashExposureView.waitingForDistance
+        flashExposureView.updateConfiguration(configuration.copy(distanceMeters = null, manualDistanceRequired = true))
+        val reason = when (distance.diagnosticReason) {
+            "Fixed-focus lens" -> localized("当前镜头为固定焦点。", "The current lens has fixed focus.")
+            "CaptureResult has no focus distance" -> localized("当前镜头未提供距离数据。", "The current lens does not report focus distance.")
+            else -> localized("没有得到可用于闪光补偿的自动距离。", "No automatic distance usable for flash compensation was obtained.")
+        }
+        val message = reason + " " + localized(
+            "已切换到手动距离。请输入闪光灯到主体的距离。",
+            "Switched to manual distance. Enter the distance from the flash to the subject.",
+        )
+        showManualFlashDistance(null, message, applyOnSave)
+    }
+
+    private fun showManualFlashDistance(
+        initialMeters: Double?,
+        message: String? = null,
+        applyOnSave: Boolean = false,
+    ) {
+        trackFlashFeedback(FlashSettingsDialog.showManualDistanceInput(context, state, initialMeters, message) { meters ->
+            val current = state.appliedFlashConfiguration ?: flashExposureRepository.selected(state.iso)
+            flashExposureView.updateConfiguration(current.withDistance(meters), applyOnSave)
+        })
+    }
+
+    private fun trackFlashFeedback(dialog: AlertDialog) {
+        flashFeedbackDialog = dialog
+        dialog.setOnDismissListener {
+            if (flashFeedbackDialog !== dialog) return@setOnDismissListener
+            flashFeedbackDialog = null
+            // Cancel/back after an active Auto measurement failed must not leave a phantom GN.
+            if (state.appliedFlashConfiguration?.manualDistanceRequired == true) {
+                flashExposureView.clearApplication()
+            }
+            requestFlashFeedback()
         }
     }
 
@@ -778,9 +949,25 @@ class MeterLayout @JvmOverloads constructor(
         combinationSelectionView.visibility = View.GONE
         addView(combinationSelectionView)
         zoneView.setAppliedLatitude(filmLatitudeRepository.loadApplied()?.range)
-        instrumentView.setAppliedReciprocity(filmReciprocityRepository.appliedMethod())
-        zoneView.setAppliedReciprocity(filmReciprocityRepository.appliedMethod())
-        state.setAppliedFlashConfiguration(flashExposureRepository.applied(state.iso))
+        restoreMeterCorrections()
+        zoneView.flashExposureProvider = { state.flashExposure(zoneFlashMeterInput()) }
+        autoView.flashExposureProvider = { state.flashExposure(clearFlashMeterInput()) }
+        autoView.onFlashExposureRequested = {
+            if (!isToolsOpen) {
+                showTools()
+                if (isToolsOpen) showFlashExposure()
+            }
+        }
+        flashExposureView.appliedMeterIsoProvider = { activeFlashMeterInput().iso }
+        flashExposureView.previewAdjustmentProvider = { configuration ->
+            val input = activeFlashMeterInput()
+            val previewInput = if (state.appliedFlashConfiguration == null && !flashExposureView.waitingForDistance) {
+                input.copy(iso = configuration.iso)
+            } else {
+                input
+            }
+            previewInput.adjustment(configuration, state.distanceMeasurementState)
+        }
         angleMeteringDialView.onAngleChanged = {
             instrumentView.invalidate()
             zoneView.invalidate()
@@ -797,7 +984,7 @@ class MeterLayout @JvmOverloads constructor(
         flashDistanceDialView.onDistanceChanged = { distance ->
             onDistanceSelectionChanged(distance == null)
             val base = state.appliedFlashConfiguration ?: flashExposureRepository.selected(state.iso)
-            flashExposureView.updateConfiguration(base.copy(distanceMeters = distance))
+            flashExposureView.updateConfiguration(base.withDistance(distance))
             updateFlashPresentation()
         }
         flashDistanceDialView.onExpandedChanged = { expanded ->
@@ -893,6 +1080,10 @@ class MeterLayout @JvmOverloads constructor(
             }
 
             override fun onAppliedReciprocityChanged(method: ReciprocityMethod?) {
+                if (method != null && (state.appliedFlashConfiguration != null || flashExposureView.waitingForDistance)) {
+                    flashExposureView.clearApplication()
+                    Toast.makeText(context, localized("已关闭闪光补偿", "Flash compensation turned off"), Toast.LENGTH_SHORT).show()
+                }
                 instrumentView.setAppliedReciprocity(method)
                 zoneView.setAppliedReciprocity(method)
             }
@@ -902,11 +1093,13 @@ class MeterLayout @JvmOverloads constructor(
                 this@MeterLayout.onDistanceSelectionChanged(automatic)
             }
             override fun onBackToToolsRequested() {
+                if (isAutoMode) {
+                    closeTools()
+                    return
+                }
                 activeToolId = null
                 flashExposureView.visibility = View.GONE
-                cancelAutomaticDistanceNotice()
-                if (state.appliedFlashConfiguration?.isAutoDistance != true &&
-                    !depthOfFieldView.isAutomaticDistanceEnabled()) listener?.onAutomaticDistanceStopped()
+                onFlashToolHidden()
                 toolsView.visibility = View.VISIBLE
                 toolsView.bringToFront()
             }
@@ -938,10 +1131,23 @@ class MeterLayout @JvmOverloads constructor(
                 }
             }
 
+            override fun onManualDistanceRequested(configuration: FlashConfiguration, applyOnSave: Boolean) {
+                showManualFlashDistance(configuration.distanceMeters, applyOnSave = applyOnSave)
+            }
+
+            override fun canApplyFlash(configuration: FlashConfiguration) = canApplyFlashToMeter(configuration)
+
             override fun onAppliedFlashChanged(configuration: FlashConfiguration?) {
+                if (configuration != null && filmReciprocityRepository.appliedFilmId() != null) {
+                    reciprocityView.clearApplication()
+                    Toast.makeText(context, localized("已关闭倒易率补偿", "Reciprocity correction turned off"), Toast.LENGTH_SHORT).show()
+                }
+                if (state.appliedFlashConfiguration == null || configuration == null) {
+                    reportedFlashFailure = null
+                    flashMeteringError = null
+                }
                 state.setAppliedFlashConfiguration(configuration)
-                if (configuration?.isAutoDistance == true ||
-                    (isToolsOpen && activeToolId == ToolId.FLASH_INDEX && flashExposureView.isAutomaticDistanceEnabled())) {
+                if (isFlashAutomaticDistanceEnabled()) {
                     listener?.onAutomaticDistanceRequested()
                 } else if (!depthOfFieldView.isAutomaticDistanceEnabled()) {
                     listener?.onAutomaticDistanceStopped()
@@ -1424,6 +1630,7 @@ class MeterLayout @JvmOverloads constructor(
         updateAngleMeteringControl()
         filmSelectorView.applyTheme()
         filmNegativeToolView.applyTheme()
+        requestFlashFeedback()
     }
 
     fun showSettings() {
@@ -1607,8 +1814,7 @@ class MeterLayout @JvmOverloads constructor(
         depthOfFieldView.pausePage()
         activeToolId = null
         isToolsOpen = false
-        cancelAutomaticDistanceNotice()
-        if (state.appliedFlashConfiguration?.isAutoDistance != true) listener?.onAutomaticDistanceStopped()
+        onFlashToolHidden()
         grayCardGuideView.setGuide(RectF(), false)
         val rect = toolsPanelRect(width, height)
         val landscape = width > height
@@ -1704,12 +1910,15 @@ class MeterLayout @JvmOverloads constructor(
         depthOfFieldView.isAutomaticDistanceEnabled()
 
     fun isFlashAutomaticDistanceEnabled(): Boolean = state.appliedFlashConfiguration?.isAutoDistance == true ||
+        flashExposureView.waitingForDistance ||
         (isToolsOpen && activeToolId == ToolId.FLASH_INDEX && flashExposureView.isAutomaticDistanceEnabled())
 
     private fun toolsPanelRect(width: Int, height: Int): RectF {
         val density = resources.displayMetrics.density
         val landscape = width > height
-        val previewPanel = if (isZoneMode || zoneTransitionFraction > 0f) {
+        val previewPanel = if (isAutoMode) {
+            autoView.previewFrame(width, height)
+        } else if (isZoneMode || zoneTransitionFraction > 0f) {
             ZoneLayoutCalculator.calculate(width, height, density, state, distanceProgress = 0f).previewPanel
         } else {
             LayoutGeometry.calculate(
@@ -1818,11 +2027,9 @@ class MeterLayout @JvmOverloads constructor(
 
     private fun showReciprocity() {
         activeToolId = ToolId.RECIPROCITY
-        val shutterCoordinate = if (isZoneMode) {
-            zoneView.currentShutterCoordinate()
-        } else {
-            instrumentView.currentShutterCoordinate()
-        }
+        // A reciprocity estimate must start from the ambient shutter, even during a flash preview.
+        val shutterCoordinate = activeFlashMeterInput().exposure().shutterCoordinate
+            ?: if (isZoneMode) zoneView.session.shutterCoordinate else state.lockedShutterLogSeconds
         reciprocityView.openPage(shutterCoordinate)
         toolsView.visibility = View.GONE
         depthOfFieldView.visibility = View.GONE
@@ -1847,6 +2054,7 @@ class MeterLayout @JvmOverloads constructor(
         flashExposureView.visibility = View.VISIBLE
         flashExposureView.bringToFront()
         if (flashExposureView.isAutomaticDistanceEnabled()) listener?.onAutomaticDistanceRequested()
+        requestFlashFeedback()
         Log.i("lightstop", "Flash-exposure tool opened")
     }
 
@@ -1950,14 +2158,15 @@ class MeterLayout @JvmOverloads constructor(
     }
 
     private fun currentParameterSnapshot(): ParameterMeterSnapshot = if (isZoneMode) {
+        val exposure = state.flashExposure(zoneFlashMeterInput())
         ParameterMeterSnapshot(
             mode = ParameterRecordMode.ZONE,
-            apertureCoordinate = zoneView.currentApertureCoordinate(),
-            shutterCoordinate = zoneView.currentShutterCoordinate(),
+            apertureCoordinate = exposure.apertureCoordinate ?: zoneView.session.apertureCoordinate,
+            shutterCoordinate = exposure.shutterCoordinate ?: zoneView.session.shutterCoordinate,
             ei = zoneView.session.iso,
-            ev100 = zoneView.currentMeanEv100(),
+            ev100 = exposure.ev100.takeIf { exposure.isCompensated } ?: zoneView.currentMeanEv100(),
             zonePoints = zoneView.recordedZonePoints(),
-            flash = ParameterRecordCaptureSnapshot.flash(state),
+            flash = exposure.adjustment?.let { ParameterRecordCaptureSnapshot.flash(state, it) },
             distance = state.parameterRecordDistanceMemory.forRecording(parameterRecordRepository.latestRecordedDistance()),
         )
     } else {
@@ -2384,15 +2593,31 @@ class MeterLayout @JvmOverloads constructor(
         flashDistanceDialView.bringToFront()
     }
 
+    private fun restoreMeterCorrections() {
+        val flash = flashExposureRepository.applied(state.iso)
+        // Older versions could persist both tools. Keep flash unless manual input was abandoned.
+        if (flash?.manualDistanceRequired == true) {
+            flashExposureRepository.clearApplied()
+        } else if (flash != null && filmReciprocityRepository.appliedFilmId() != null) {
+            filmReciprocityRepository.clearApplied()
+        }
+        state.setAppliedFlashConfiguration(flash?.takeUnless { it.manualDistanceRequired })
+        val method = filmReciprocityRepository.appliedMethod()
+        instrumentView.setAppliedReciprocity(method)
+        zoneView.setAppliedReciprocity(method)
+    }
+
     private fun updateFlashPresentation() {
         flashDistanceDialView.setConfiguration(
             state.appliedFlashConfiguration,
             state.distanceMeasurementState,
         )
         instrumentView.invalidate()
+        autoView.invalidate()
         zoneView.invalidate()
         flashExposureView.invalidate()
         updateAngleMeteringControl()
+        requestFlashFeedback()
     }
 
     private fun suppressAngleControlForModeTransition() {
@@ -2832,7 +3057,10 @@ class MeterLayout @JvmOverloads constructor(
         autoView.visibility=if(isAutoMode)View.VISIBLE else View.GONE
         instrumentView.alpha=1f;autoView.alpha=1f
         if(isAutoMode)autoView.bringToFront()
-        if(wasAuto!=isAutoMode)listener?.onAutoModeChanged(isAutoMode)
+        if(wasAuto!=isAutoMode) {
+            onFlashMeterReadingChanged()
+            listener?.onAutoModeChanged(isAutoMode)
+        }
         if(wasPrepared)listener?.onAutoTransitionChanged(false)
         scheduleAngleControlAfterModeTransition()
         requestLayout();invalidate()
@@ -2877,6 +3105,7 @@ class MeterLayout @JvmOverloads constructor(
         autoView.visibility = View.VISIBLE
         autoView.bringToFront()
         updateAngleMeteringControl()
+        onFlashMeterReadingChanged()
         listener?.onAutoModeChanged(true)
         requestLayout()
     }
@@ -2892,6 +3121,7 @@ class MeterLayout @JvmOverloads constructor(
         autoView.visibility = View.GONE
         instrumentView.visibility = View.VISIBLE
         instrumentView.alpha = 1f
+        onFlashMeterReadingChanged()
         listener?.onAutoModeChanged(false)
         updateAngleMeteringControl()
         requestLayout()
@@ -2979,6 +3209,33 @@ class MeterLayout @JvmOverloads constructor(
         const val HISTOGRAM_SAMPLE_INTERVAL_MS = 500L
     }
 
+    private fun activeFlashMeterInput(): FlashMeterInput = when {
+        isAutoMode -> clearFlashMeterInput()
+        isZoneMode -> zoneFlashMeterInput()
+        else -> state.normalFlashMeterInput()
+    }
+
+    private fun clearFlashMeterInput(): FlashMeterInput =
+        state.normalFlashMeterInput().copy(
+            ambientEv100 = autoSession.reading?.let {
+                it.sceneEv100 + (it.evaluative?.exposureReductionEv ?: 0.0) - state.exposureCompEv
+            },
+        )
+
+    private fun zoneFlashMeterInput(): FlashMeterInput {
+        val session = zoneView.session
+        val hasReading = session.markers.any { it.ev100 != null && it.weight > 0.0 }
+        val ambientTarget = session.selectedExposureEv100(session.iso).takeIf { hasReading }
+        return FlashMeterInput(
+            ambientEv100 = ambientTarget,
+            iso = session.iso,
+            lockMode = state.exposureLockMode,
+            apertureCoordinate = session.apertureCoordinate,
+            shutterCoordinate = session.shutterCoordinate,
+            exposureCompensationEv = ambientTarget?.let { session.weightedMeanEv100() - it } ?: 0.0,
+        )
+    }
+
     fun currentExposurePreviewSelection(): ExposurePreviewSelection? {
         val sceneEv100: Double
         val selectedExposureEv100: Double
@@ -2990,14 +3247,10 @@ class MeterLayout @JvmOverloads constructor(
             }
             val reading = autoSession.reading ?: return null
             sceneEv100 = state.previewCalibratedSceneEv100(reading.sceneEv100, reading.source)
-            selectedExposureEv100 = reading.sceneEv100 + (reading.evaluative?.exposureReductionEv ?: 0.0) - state.exposureCompEv
+            selectedExposureEv100 = state.flashExposure(clearFlashMeterInput()).ev100 ?: return null
         } else if (isZoneMode) {
             sceneEv100 = zoneView.currentPreviewCalibratedMeanEv100() ?: return null
-            selectedExposureEv100 = ExposurePreviewMath.exposureEv100(
-                apertureCoordinate = zoneView.session.apertureCoordinate,
-                shutterCoordinate = zoneView.session.shutterCoordinate,
-                iso = zoneView.session.iso,
-            )
+            selectedExposureEv100 = state.flashExposure(zoneFlashMeterInput()).ev100 ?: return null
         } else {
             val reading = state.lastNormalReading ?: return null
             sceneEv100 = state.previewCalibratedSceneEv100(
@@ -3110,6 +3363,7 @@ class MeterLayout @JvmOverloads constructor(
             zoneMarkerTracker.stop()
             listener?.onZoneTrackingActiveChanged(false)
         }
+        onFlashMeterReadingChanged()
         val pending = pendingActionAfterZoneExit
         pendingActionAfterZoneExit = null
         pending?.invoke()
@@ -3196,7 +3450,14 @@ class MeterLayout @JvmOverloads constructor(
     private fun localized(chinese: String, english: String): String =
         if (state.menuLanguage == MenuLanguage.ENGLISH) english else chinese
 
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus) requestFlashFeedback()
+    }
+
     override fun onDetachedFromWindow() {
+        flashFeedbackDialog?.dismiss()
+        cancelAutomaticDistanceNotice()
         cancelDistanceLayoutAnimation()
         state.distanceDisplayProgressOverride = null
         state.distanceBesideTools = false

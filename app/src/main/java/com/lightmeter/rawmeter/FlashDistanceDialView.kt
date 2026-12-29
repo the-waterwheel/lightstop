@@ -176,7 +176,8 @@ internal class FlashDistanceDialView(
             centeredText(canvas, measured, centerX, centerY + lerp(6f, 12f, expansion) * density, boldPaint)
         } else {
             boldPaint.textSize = lerp(9f, 18f, expansion) * scaledDensity
-            centeredText(canvas, compactLabel(configuration.distanceMeters), centerX, centerY, boldPaint)
+            val label = if (configuration.manualDistanceRequired) "--" else compactLabel(configuration.distanceMeters)
+            centeredText(canvas, label, centerX, centerY, boldPaint)
         }
     }
 
@@ -262,7 +263,7 @@ internal class FlashDistanceDialView(
             val target = (current - detents).coerceIn(0, FlashDistanceScale.meters.lastIndex)
             val appliedDelta = target - current
             if (appliedDelta != 0) {
-                configuration = configuration!!.copy(distanceMeters = FlashDistanceScale.meters[target])
+                configuration = configuration!!.withDistance(FlashDistanceScale.meters[target])
                 dialAccumulatorDegrees += appliedDelta * TICK_ANGLE_DEGREES
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 onDistanceChanged?.invoke(FlashDistanceScale.meters[target])

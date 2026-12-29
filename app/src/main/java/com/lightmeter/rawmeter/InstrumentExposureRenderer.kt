@@ -41,6 +41,7 @@ internal class InstrumentExposureRenderer(
         geometry: LayoutGeometry,
         centers: ExposureScaleCenters,
         lockSliderFraction: Float,
+        flashCompensated: Boolean = false,
     ) {
         drawScale(
             canvas,
@@ -49,6 +50,7 @@ internal class InstrumentExposureRenderer(
             "f",
             centers.aperture,
             apertureRow = true,
+            flashCompensated = flashCompensated && state.exposureLockMode == ExposureLockMode.SHUTTER,
         )
         drawScale(
             canvas,
@@ -57,6 +59,7 @@ internal class InstrumentExposureRenderer(
             "s",
             centers.shutter,
             apertureRow = false,
+            flashCompensated = flashCompensated && state.exposureLockMode == ExposureLockMode.APERTURE,
         )
         drawLock(canvas, geometry.exposureLockTrack, lockSliderFraction)
     }
@@ -91,6 +94,7 @@ internal class InstrumentExposureRenderer(
         title: String,
         centerCoordinate: Double,
         apertureRow: Boolean,
+        flashCompensated: Boolean,
     ) {
         val scaleForeground = when {
             state.isDarkMode -> nightForeground
@@ -136,6 +140,7 @@ internal class InstrumentExposureRenderer(
             paint.textSize *= readoutWidth / paint.measureText(exactValue)
         }
         val readoutX = titleLeft + 44f * density
+        if (flashCompensated) paint.color = InstrumentStyle.flashCompensatedValue(state.isDarkMode || apertureRow)
         drawCenteredText(canvas, exactValue, readoutX, rect.centerY())
         if (reciprocity?.needsCorrection == true) {
             drawReciprocityBadge(canvas, readoutX, rect.centerY() - 13f * density)

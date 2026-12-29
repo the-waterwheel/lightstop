@@ -6,11 +6,13 @@ An Android light meter for manual exposure and film photography. Android 9 or ne
 
 [Download the latest release](https://github.com/the-waterwheel/lightstop/releases/latest) · [Changes](CHANGELOG.md)
 
-## 0.7.1
+## 0.7.2 Flash exposure fix
 
-Improved RAW/YUV/preview calibration recovery, isolated RAW retry, and continuous metering stability. Added live distance and depth-of-field readouts and film latitude cards. Automatic distance is available under Tools → Distance / DOF and depends on device support.
+Fixed an issue where tapping **Apply to meter** in Flash exposure could leave the previous exposure recommendation on screen. In Normal, Clear and Zone, locking the aperture adjusts the shutter speed and locking the shutter speed adjusts the aperture. The corrected value turns dark blue.
 
-[Release notes](docs/releases/v0.7.1.md)
+If automatic ranging is unavailable, enter the flash-to-subject distance when prompted. Flash and film reciprocity corrections are mutually exclusive.
+
+[Release notes](docs/releases/v0.7.2.md)
 
 ## What it does
 
@@ -45,9 +47,9 @@ Open the project in Android Studio with JDK 17, Android SDK 36.1, NDK 27.0.12077
 .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
 ```
 
-For distribution, use **Build → Generate Signed Bundle / APK → APK → release** with your existing release key. [0.7.0 release notes](docs/releases/v0.7.0.md) · [OpenCV build](tools/opencv-slim/README.md)
+For distribution, use **Build → Generate Signed Bundle / APK → APK → release** with your existing release key. [0.7.2 release notes](docs/releases/v0.7.2.md) · [OpenCV build](tools/opencv-slim/README.md)
 
-APK builds output separate arm64, armv7 and x86_64 packages plus a universal APK. [Packaging steps](docs/BUILD_RELEASE_APKS_ZH.md). Use `-PsplitApks=false` for only the universal APK.
+The default build produces one universal APK for `arm64-v8a`, `armeabi-v7a` and `x86_64`. [Packaging steps](docs/BUILD_RELEASE_APKS_ZH.md).
 
 ## Privacy and license
 

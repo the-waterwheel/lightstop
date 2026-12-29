@@ -3,6 +3,18 @@
 All notable user-facing changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/) for public releases.
 
+## [0.7.2](docs/releases/v0.7.2.md)
+
+- Fixed an issue where tapping **Apply to meter** in Flash exposure could leave the previous exposure recommendation on screen. The corrected shutter speed or aperture now appears in dark blue in Normal, Clear and Zone.
+- Kept the manual distance prompt available after closing the tool and fixed missing Clear shutter readouts beyond the dial range.
+- Made flash and film reciprocity corrections mutually exclusive.
+
+中文
+
+- 修复了在闪光曝光工具中点击「应用到测光」后，测光界面有时仍显示原曝光建议的问题。Normal、Clear 和 Zone 现在以深蓝色显示补偿后的快门或光圈。
+- 修复关闭工具后自动测距超时提示丢失、取消距离输入后仍显示已应用，以及 Clear 快门超出刻度时读数缺失的问题。
+- 闪光补偿和倒易率补偿互斥。
+
 ## 0.7.0 - 2026-11-06
 
 - Added the packaged epoch 219 lightweight global metering model, crop-aware input
@@ -30,7 +42,7 @@ All notable user-facing changes are recorded here. The project follows
 - Updated the slim OpenCV runtime with acceleration and three ABIs preserved.
 - Shortened both READMEs and removed private development paths and device identifiers from release source.
 
-中文：新增负片预览与自由曲线、改进手动选区和界面、完善自动距离与闪光记录，并更新 OpenCV。部分跨设备验证仍待完成；研究文档不代表已上线功能。详见[发布说明](docs/releases/v0.6.0.md)。
+中文：新增负片预览与自由曲线、改进手动选区和界面、完善自动距离与闪光记录，并更新 OpenCV。部分跨设备验证仍待完成；研究文档不代表已上线功能。
 
 ## 0.5.0 - 2026-09-28
 

@@ -6,11 +6,13 @@
 
 [下载最新版](https://github.com/the-waterwheel/lightstop/releases/latest) · [更新记录](CHANGELOG.md)
 
-## 0.7.1
+## 0.7.2 闪光曝光修复
 
-改进 RAW、YUV 与预览测光校准的超时恢复、独立 RAW 重试及连续测光稳定性。新增实时距离和景深读数、胶片宽容度卡片。自动测距入口为「工具 → 测距/景深」，效果取决于设备支持。
+修复了在闪光曝光工具中点击「应用到测光」后，测光界面有时仍显示原曝光建议的问题。在 Normal、Clear 和 Zone 中，锁定光圈时会重新计算快门，锁定快门时会重新计算光圈。补偿生效后，调整的读数会变成深蓝色。
 
-[版本说明](docs/releases/v0.7.1.md)
+自动测距不可用时，按提示输入闪光灯到主体的距离。闪光补偿和胶片倒易率补偿只能启用一项。
+
+[版本说明](docs/releases/v0.7.2.md)
 
 ## 可以做什么
 
@@ -45,9 +47,9 @@
 .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
 ```
 
-正式安装包使用 **Build → Generate Signed Bundle / APK → APK → release**，升级版本沿用原有签名密钥。[0.7.1 发布说明](docs/releases/v0.7.1.md) · [OpenCV 构建](tools/opencv-slim/README.md)
+正式安装包使用 **Build → Generate Signed Bundle / APK → APK → release**，升级版本沿用原有签名密钥。[0.7.2 发布说明](docs/releases/v0.7.2.md) · [OpenCV 构建](tools/opencv-slim/README.md)
 
-APK 默认分别输出 arm64、armv7、x86_64 和通用包。[打包步骤](docs/BUILD_RELEASE_APKS_ZH.md)。传入 `-PsplitApks=false` 可只生成通用包。
+默认只生成一个通用 APK，包含 `arm64-v8a`、`armeabi-v7a` 和 `x86_64` 三种架构。[打包步骤](docs/BUILD_RELEASE_APKS_ZH.md)
 
 ## 隐私与许可
 

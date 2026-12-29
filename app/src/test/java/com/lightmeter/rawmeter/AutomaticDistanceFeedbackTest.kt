@@ -1,35 +1,29 @@
 package com.lightmeter.rawmeter
 
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AutomaticDistanceFeedbackTest {
-    private fun state(status: DistanceMeasurementStatus) = DistanceMeasurementState(status = status)
-
-    @Test fun backgroundUnsupportedStatesNeverShowUserNotices() {
-        assertFalse(AutomaticDistanceFeedback().consumeUnavailable(state(DistanceMeasurementStatus.UNSUPPORTED)))
+    @Test fun unsupportedDistanceFallsBackImmediately() {
+        assertEquals(0L, AutomaticDistanceFeedback().delayUntilFallback(
+            DistanceMeasurementStatus.UNSUPPORTED, false, 1_000L,
+        ))
     }
 
-    @Test fun explicitSelectionWaitsForOutcomeAndOnlyReportsUnavailableOnce() {
-        val feedback = AutomaticDistanceFeedback()
-        feedback.selected(true)
-        for (status in listOf(DistanceMeasurementStatus.WAITING_FOR_FOCUS,
-            DistanceMeasurementStatus.SAMPLING, DistanceMeasurementStatus.STALE)) {
-            assertFalse(feedback.consumeUnavailable(state(status)))
-        }
-        assertTrue(feedback.consumeUnavailable(state(DistanceMeasurementStatus.UNSUPPORTED)))
-        assertFalse(feedback.consumeUnavailable(state(DistanceMeasurementStatus.UNSUPPORTED)))
-        feedback.selected(true)
-        assertTrue(feedback.consumeUnavailable(state(DistanceMeasurementStatus.UNSUPPORTED)))
+    @Test fun waitingAndUnusableEstimatesShareOneDeadline() {
+        val feedback = AutomaticDistanceFeedback(timeoutMs = 4_000L)
+        assertEquals(4_000L, feedback.delayUntilFallback(DistanceMeasurementStatus.SAMPLING, false, 1_000L))
+        assertEquals(2_000L, feedback.delayUntilFallback(DistanceMeasurementStatus.AVAILABLE, false, 3_000L))
+        assertEquals(0L, feedback.delayUntilFallback(DistanceMeasurementStatus.STALE, false, 5_000L))
     }
 
-    @Test fun ManualSelectionOrSuccessfulEstimateCancelsPendingUnavailableNotice() {
-        val feedback = AutomaticDistanceFeedback()
-        feedback.selected(true)
-        feedback.selected(false)
-        assertFalse(feedback.consumeUnavailable(state(DistanceMeasurementStatus.UNSUPPORTED)))
-        feedback.selected(true)
-        assertFalse(feedback.consumeUnavailable(state(DistanceMeasurementStatus.AVAILABLE)))
-        assertFalse(feedback.consumeUnavailable(state(DistanceMeasurementStatus.UNSUPPORTED)))
+    @Test fun aUsableDistanceOrSwitchingToManualClearsTheDeadline() {
+        val feedback = AutomaticDistanceFeedback(timeoutMs = 4_000L)
+        feedback.delayUntilFallback(DistanceMeasurementStatus.WAITING_FOR_FOCUS, false, 1_000L)
+        assertNull(feedback.delayUntilFallback(DistanceMeasurementStatus.AVAILABLE, true, 2_000L))
+        assertEquals(4_000L, feedback.delayUntilFallback(DistanceMeasurementStatus.STALE, false, 3_000L))
+        feedback.reset()
+        assertEquals(4_000L, feedback.delayUntilFallback(DistanceMeasurementStatus.SAMPLING, false, 4_000L))
     }
 }

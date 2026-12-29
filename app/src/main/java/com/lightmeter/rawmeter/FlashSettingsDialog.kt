@@ -1,5 +1,6 @@
 package com.lightmeter.rawmeter
 
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -7,6 +8,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -155,9 +157,9 @@ internal object FlashSettingsDialog {
         }
         content.addView(TextView(context).apply {
             text = if (english) {
-                "Used only for flash calculation; the Normal meter ISO dial is not changed."
+                "Used for an unapplied estimate. When applied, flash compensation uses the active meter’s ISO."
             } else {
-                "仅用于闪光计算，不会改变普通测光转盘的 ISO。"
+                "用于应用前的试算。应用后按当前测光模式的 ISO 计算闪光补偿。"
             }
             textSize = 17f
             setLineSpacing(dp(3f, density).toFloat(), 1f)
@@ -178,6 +180,57 @@ internal object FlashSettingsDialog {
                 onConfirmed(state.isoValues.getOrElse(isoSpinner.selectedItemPosition) { state.iso })
             }
             .show()
+    }
+
+    fun showManualDistanceInput(
+        context: Context,
+        state: MeterState,
+        initialDistanceMeters: Double?,
+        message: String?,
+        onConfirmed: (Double) -> Unit,
+    ): AlertDialog {
+        val english = state.menuLanguage == MenuLanguage.ENGLISH
+        val density = context.resources.displayMetrics.density
+        val min = FlashDistanceScale.minimumMeters
+        val max = FlashDistanceScale.maximumMeters
+        val range = "${formatNumber(min)}–${formatNumber(max)} m"
+        val input = numericInput(context, state, density, 22f).apply {
+            id = android.R.id.edit
+            hint = range
+            initialDistanceMeters?.let { setText(it.toString()) }
+            setSelectAllOnFocus(true)
+        }
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24f, density), dp(10f, density), dp(24f, density), dp(16f, density))
+            if (message != null) {
+                addView(TextView(context).apply {
+                    text = message
+                    textSize = 17f
+                    setPadding(0, 0, 0, dp(12f, density))
+                })
+            }
+            addView(input, LinearLayout.LayoutParams.MATCH_PARENT, dp(60f, density))
+        }
+        return AppDialogs.builder(context, state)
+            .setTitle(if (english) "Manual flash distance" else "手动闪光距离")
+            .setView(content)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(if (english) "Save" else "保存", null)
+            .create().apply {
+                input.requestFocus()
+                window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+                show()
+                getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val meters = input.text.toString().trim().replace(',', '.').toDoubleOrNull()
+                    if (meters == null || !meters.isFinite() || meters !in min..max) {
+                        input.error = if (english) "Enter a distance in $range" else "请输入 $range 内的距离"
+                    } else {
+                        onConfirmed(meters)
+                        dismiss()
+                    }
+                }
+            }
     }
 
     private fun numericInput(

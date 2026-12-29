@@ -1,7 +1,5 @@
 {
   "schemaVersion": 1,
-  "sourceRoot": "D:\\胶片数据",
-  "excludedSourceSubtree": "D:\\胶片数据\\一些标准和操作指南",
   "profilePatches": [
     { "id": 9, "model": "ULTRA MAX 400" },
     { "id": 13, "model": "EKTACHROME 100D Color Reversal Film 5294/7294" },

@@ -189,9 +189,8 @@ data class ParameterRecordEntry(
 
 /** Pure conversion kept beside persistence models so the capture boundary is explicit and testable. */
 internal object ParameterRecordCaptureSnapshot {
-    fun flash(state: MeterState): RecordedFlashSnapshot? {
+    fun flash(state: MeterState, adjustment: FlashAdjustment = state.currentFlashAdjustment()): RecordedFlashSnapshot? {
         val configuration = state.appliedFlashConfiguration ?: return null
-        val adjustment = state.currentFlashAdjustment()
         val effectiveDistance = when {
             adjustment.status != FlashAdjustmentStatus.APPLIED -> null
             configuration.distanceMeters != null -> configuration.distanceMeters

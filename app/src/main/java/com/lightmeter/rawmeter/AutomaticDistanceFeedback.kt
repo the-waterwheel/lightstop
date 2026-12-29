@@ -1,17 +1,23 @@
 package com.lightmeter.rawmeter
 
-/** One unavailable notice per explicit Auto selection; background sampling never arms a notice. */
-internal class AutomaticDistanceFeedback {
-    private var pending = false
+/** Allows a focus sample to settle before offering manual distance. */
+internal class AutomaticDistanceFeedback(private val timeoutMs: Long = 4_000L) {
+    private var waitingSinceMs: Long? = null
 
-    fun selected(automatic: Boolean) { pending = automatic }
+    fun reset() { waitingSinceMs = null }
 
-    fun consumeUnavailable(state: DistanceMeasurementState): Boolean {
-        if (!pending) return false
-        return when (state.status) {
-            DistanceMeasurementStatus.UNSUPPORTED -> { pending = false; true }
-            DistanceMeasurementStatus.AVAILABLE -> { pending = false; false }
-            else -> false
+    /** Null means there is no fallback to schedule. Zero means Auto cannot be used. */
+    fun delayUntilFallback(
+        status: DistanceMeasurementStatus,
+        hasUsableDistance: Boolean,
+        nowMs: Long,
+    ): Long? {
+        if (hasUsableDistance) {
+            reset()
+            return null
         }
+        if (status == DistanceMeasurementStatus.UNSUPPORTED) return 0L
+        val started = waitingSinceMs ?: nowMs.also { waitingSinceMs = it }
+        return (timeoutMs - (nowMs - started)).coerceAtLeast(0L)
     }
 }

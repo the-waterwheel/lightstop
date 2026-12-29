@@ -113,8 +113,13 @@ internal class ReciprocityView(
         selectedFilmId = profile.id
         repository.saveSelectedFilmId(profile.id)
         if (applied) {
-            repository.saveAppliedFilmId(profile.id)
-            listener?.onAppliedReciprocityChanged(repository.methodForFilm(profile.id))
+            val method = repository.methodForFilm(profile.id)
+            if (method?.hasCalculationData == true) {
+                repository.saveAppliedFilmId(profile.id)
+                listener?.onAppliedReciprocityChanged(method)
+            } else {
+                clearApplication()
+            }
         }
         clampDisplayedCoordinate()
         haptic()
@@ -128,9 +133,7 @@ internal class ReciprocityView(
             if (method?.hasCalculationData == true) {
                 listener?.onAppliedReciprocityChanged(method)
             } else {
-                applied = false
-                repository.clearApplied()
-                listener?.onAppliedReciprocityChanged(null)
+                clearApplication()
             }
         }
         clampDisplayedCoordinate()
@@ -430,11 +433,16 @@ internal class ReciprocityView(
         else -> TouchTarget.NONE
     }
 
+    fun clearApplication() {
+        applied = false
+        repository.clearApplied()
+        listener?.onAppliedReciprocityChanged(null)
+        invalidate()
+    }
+
     private fun toggleApplied() {
         if (applied) {
-            applied = false
-            repository.clearApplied()
-            listener?.onAppliedReciprocityChanged(null)
+            clearApplication()
         } else {
             val filmId = selectedFilmId
             val method = repository.methodForFilm(filmId)

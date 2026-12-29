@@ -2,7 +2,10 @@ package com.lightmeter.rawmeter
 
 /** The same EV grids used by Settings and Normal, expressed on three vertical wheels. */
 internal object AutoMeterControls {
-    fun coordinates(state: MeterState, session: AutoMeterSession): List<Double?> {
+    fun coordinates(state: MeterState, session: AutoMeterSession, flash: FlashMeterExposure? = null): List<Double?> {
+        if (flash != null) {
+            return listOf(state.exposureCompEv, flash.apertureCoordinate, flash.shutterCoordinate?.unaryMinus())
+        }
         val evAtIso = session.reading?.let {
             it.sceneEv100 + (it.evaluative?.exposureReductionEv ?: 0.0) - state.exposureCompEv +
                 ExposureMath.log2(state.iso / 100.0)
@@ -21,13 +24,15 @@ internal object AutoMeterControls {
         else -> 1.0/state.shutterStep.denominator
     }
 
-    fun adjust(state: MeterState,session: AutoMeterSession,column: Int,detents: Int) {
+    fun adjust(
+        state: MeterState, session: AutoMeterSession, column: Int, detents: Int, flash: FlashMeterExposure? = null,
+    ) {
         if(session.rawPending || detents==0) return
         if(column==0) {
             state.exposureCompSteps=(state.exposureCompSteps+detents*state.exposureCompensationStep.sixthStops).coerceIn(-30,30)
             return
         }
-        val values=coordinates(state,session)
+        val values=coordinates(state,session,flash)
         val aperture=values[1] ?: state.lockedApertureStop
         val shutter=values[2]?.unaryMinus() ?: state.lockedShutterLogSeconds
         state.setExposureLockModeFromCoordinates(if(column==1) ExposureLockMode.APERTURE else ExposureLockMode.SHUTTER,aperture,shutter)

@@ -48,7 +48,7 @@ class ZoneMeterSession {
         // Zone mode deliberately has no ISO control. Capture the ISO selected in Normal every
         // time Zone is entered, then use this immutable session value for every calculation.
         iso = state.iso
-        val evAtIso = (state.effectiveEv100 ?: 10.0) + ExposureMath.log2(iso / 100.0)
+        val evAtIso = (state.ambientEffectiveEv100 ?: 10.0) + ExposureMath.log2(iso / 100.0)
         if (state.exposureLockMode == ExposureLockMode.APERTURE) {
             apertureCoordinate = state.lockedApertureStop
             shutterCoordinate = apertureCoordinate - evAtIso
@@ -270,7 +270,7 @@ class ZoneMeterSession {
         }
     }
 
-    private fun setExposureEv100(targetEv100: Double, iso: Int, lockMode: ExposureLockMode) {
+    internal fun setExposureEv100(targetEv100: Double, iso: Int, lockMode: ExposureLockMode) {
         val targetAtIso = targetEv100 + ExposureMath.log2(iso / 100.0)
         if (lockMode == ExposureLockMode.APERTURE) {
             shutterCoordinate = (apertureCoordinate - targetAtIso).coerceIn(

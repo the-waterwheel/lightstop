@@ -34,13 +34,21 @@ internal class FlashExposureView(
         fun onSettingsRequested(configuration: FlashConfiguration)
         fun onGuideNumberRequested(configuration: FlashConfiguration)
         fun onMeteringIsoRequested(configuration: FlashConfiguration)
+        fun onManualDistanceRequested(configuration: FlashConfiguration, applyOnSave: Boolean) = Unit
+        fun canApplyFlash(configuration: FlashConfiguration): Boolean = true
         fun onAppliedFlashChanged(configuration: FlashConfiguration?)
         fun onDistanceSelectionChanged(automatic: Boolean)
     }
 
     var listener: Listener? = null
+    var previewAdjustmentProvider: ((FlashConfiguration) -> FlashAdjustment)? = null
+    var appliedMeterIsoProvider: (() -> Int)? = null
+    private val displayedIso: Int
+        get() = if (applied || waitingForDistance) appliedMeterIsoProvider?.invoke() ?: configuration.iso else configuration.iso
 
-    private enum class TouchTarget { BACK, CLOSE, SCALE, AUTO_DISTANCE, SETTINGS, GUIDE_NUMBER, METERING_ISO, APPLY, NONE }
+    private enum class TouchTarget {
+        BACK, CLOSE, SCALE, AUTO_DISTANCE, MANUAL_DISTANCE, SETTINGS, GUIDE_NUMBER, METERING_ISO, APPLY, NONE,
+    }
 
     private val density get() = layoutDensity(LayoutProfile.TOOL)
     private val scaledDensity get() = layoutTextDensity(LayoutProfile.TOOL)
@@ -70,6 +78,10 @@ internal class FlashExposureView(
     private var selectedDistanceIndex = 0
     private var displayedDistancePosition = 0f
     private var applied = false
+    // An Auto request can outlive the tools panel. Only a usable distance completes it.
+    var waitingForDistance = false
+        private set
+    private var autoPreviewCancelled = false
     private var initialized = false
     private var touchTarget = TouchTarget.NONE
     private var touchStartX = 0f
@@ -86,6 +98,7 @@ internal class FlashExposureView(
     }
 
     fun openPage() {
+        autoPreviewCancelled = false
         val appliedConfiguration = repository.applied(state.iso)
         applied = appliedConfiguration != null
         configuration = if (appliedConfiguration != null) {
@@ -108,29 +121,38 @@ internal class FlashExposureView(
         if (!initialized) openPage() else invalidate()
     }
 
-    fun isAutomaticDistanceEnabled(): Boolean = initialized && configuration.isAutoDistance
+    fun isAutomaticDistanceEnabled(): Boolean =
+        initialized && configuration.isAutoDistance && !autoPreviewCancelled
 
-    fun updateConfiguration(value: FlashConfiguration) {
+    fun updateConfiguration(value: FlashConfiguration, applyOnSave: Boolean = false) {
         // The meter's distance dial can edit this hidden View before its first draw after
         // process recreation. Restore the saved applied flag before notifying the meter.
         if (!initialized) openPage()
         configuration = value.normalized()
         selectedDistanceIndex = FlashDistanceScale.nearestIndex(configuration.distanceMeters)
         displayedDistancePosition = selectedDistanceIndex.toFloat()
-        repository.saveSelected(configuration)
-        if (applied) repository.apply(configuration)
-        listener?.onAppliedFlashChanged(configuration.takeIf { applied })
+        if (configuration.manualDistanceRequired) waitingForDistance = false
+        saveConfiguration(applyOnSave)
         invalidate()
     }
 
     fun updateDistance(value: Double?) {
         if (!initialized) openPage()
-        configuration = configuration.copy(distanceMeters = value).normalized()
-        selectedDistanceIndex = FlashDistanceScale.nearestIndex(configuration.distanceMeters)
-        displayedDistancePosition = selectedDistanceIndex.toFloat()
-        repository.saveSelected(configuration)
-        if (applied) repository.apply(configuration)
-        invalidate()
+        updateConfiguration(configuration.withDistance(value))
+    }
+
+    private fun saveConfiguration(applyOnSave: Boolean = false) {
+        if (applied) {
+            repository.apply(configuration)
+            listener?.onAppliedFlashChanged(configuration)
+        } else {
+            repository.saveSelected(configuration)
+            if (applyOnSave || (waitingForDistance && configuration.distanceMeters != null)) {
+                applyToMeter()
+            } else {
+                listener?.onAppliedFlashChanged(null)
+            }
+        }
     }
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
@@ -232,8 +254,8 @@ internal class FlashExposureView(
         boldPaint.color = foreground
         boldPaint.textSize = 13f * scaledDensity
         val title = localized(
-            "ISO ${configuration.iso} · 点击修改",
-            "ISO ${configuration.iso} · tap to edit",
+            "ISO $displayedIso · 点击修改",
+            "ISO $displayedIso · tap to edit",
         )
         canvas.drawText(TextUtils.ellipsize(title, boldPaint, available, TextUtils.TruncateAt.END).toString(), x, geometry.filmCard.centerY() - 3f * density, boldPaint)
         textPaint.textAlign = Paint.Align.LEFT
@@ -282,7 +304,11 @@ internal class FlashExposureView(
 
         val adjustment = previewAdjustment()
         val detail = (if (adjustment.isEstimatedDistance) localized("估算 · ", "Estimate · ") else "") + when (adjustment.status) {
-            FlashAdjustmentStatus.DISTANCE_UNAVAILABLE -> automaticDistanceMessage()
+            FlashAdjustmentStatus.DISTANCE_UNAVAILABLE -> if (configuration.manualDistanceRequired) {
+                localized("请输入手动距离", "Enter a manual distance")
+            } else {
+                automaticDistanceMessage()
+            }
             FlashAdjustmentStatus.FLASH_DOMINATES -> localized("闪光已覆盖所需曝光", "Flash alone covers the exposure")
             FlashAdjustmentStatus.APPLIED -> localized(
                 "总光量补偿 −%.2f 档",
@@ -309,7 +335,11 @@ internal class FlashExposureView(
         boldPaint.textAlign = Paint.Align.CENTER
         boldPaint.color = foreground
         boldPaint.textSize = min(13f * scaledDensity, rect.height() * 0.23f)
-        val label = if (applied) localized("取消应用", "Remove from meter") else localized("应用到测光", "Apply to meter")
+        val label = when {
+            waitingForDistance -> localized("取消等待测距", "Cancel ranging")
+            applied -> localized("取消应用", "Remove from meter")
+            else -> localized("应用到测光", "Apply to meter")
+        }
         drawWrapped(canvas, label, rect, boldPaint)
     }
 
@@ -354,6 +384,11 @@ internal class FlashExposureView(
                         TouchTarget.BACK -> listener?.onBackToToolsRequested()
                         TouchTarget.CLOSE -> listener?.onCloseRequested()
                         TouchTarget.AUTO_DISTANCE -> selectAutomaticDistance()
+                        TouchTarget.MANUAL_DISTANCE -> {
+                            val applyOnSave = waitingForDistance
+                            if (applyOnSave) clearApplication()
+                            listener?.onManualDistanceRequested(configuration, applyOnSave)
+                        }
                         TouchTarget.SETTINGS -> listener?.onSettingsRequested(configuration)
                         TouchTarget.GUIDE_NUMBER -> listener?.onGuideNumberRequested(configuration)
                         TouchTarget.METERING_ISO -> listener?.onMeteringIsoRequested(configuration)
@@ -373,6 +408,7 @@ internal class FlashExposureView(
         geometry.back.contains(x, y) -> TouchTarget.BACK
         geometry.close.contains(x, y) -> TouchTarget.CLOSE
         distanceAutoButtonRect().contains(x, y) -> TouchTarget.AUTO_DISTANCE
+        geometry.scale.contains(x, y) && !scaleContent().contains(x, y) -> TouchTarget.MANUAL_DISTANCE
         geometry.scale.contains(x, y) -> TouchTarget.SCALE
         geometry.selectFilm.contains(x, y) -> TouchTarget.SETTINGS
         geometry.result.contains(x, y) -> TouchTarget.GUIDE_NUMBER
@@ -383,26 +419,25 @@ internal class FlashExposureView(
 
     private fun selectDistanceIndex(index: Int) {
         val safeIndex = index.coerceIn(0, FlashDistanceScale.meters.lastIndex)
-        if (safeIndex == selectedDistanceIndex) return
+        if (safeIndex == selectedDistanceIndex && !configuration.manualDistanceRequired) return
+        if (safeIndex == 0 && configuration.manualDistanceRequired) return
         selectedDistanceIndex = safeIndex
-        configuration = configuration.copy(distanceMeters = FlashDistanceScale.meters[safeIndex]).normalized()
+        configuration = configuration.withDistance(FlashDistanceScale.meters[safeIndex])
         haptic()
         invalidate()
     }
 
     /** Persist and notify once after a gesture; SharedPreferences/UI work must not run per move. */
     private fun commitDistanceSelection() {
-        repository.saveSelected(configuration)
-        if (applied) {
-            repository.apply(configuration)
-            listener?.onAppliedFlashChanged(configuration)
-        }
+        autoPreviewCancelled = false
+        saveConfiguration()
         listener?.onDistanceSelectionChanged(configuration.isAutoDistance)
     }
 
     private fun selectAutomaticDistance() {
         distanceAnimator?.cancel()
-        selectDistanceIndex(0)
+        selectedDistanceIndex = 0
+        configuration = configuration.withDistance(null)
         displayedDistancePosition = 0f
         commitDistanceSelection()
         settleDistanceScale()
@@ -410,33 +445,45 @@ internal class FlashExposureView(
     }
 
     private fun toggleApplied() {
-        applied = !applied
-        if (applied) {
-            repository.apply(configuration)
-            listener?.onAppliedFlashChanged(configuration)
-        } else {
-            repository.clearApplied()
-            configuration = configuration.copy(iso = state.iso).normalized()
-            repository.saveSelected(configuration)
-            listener?.onAppliedFlashChanged(null)
-        }
+        if (applied || waitingForDistance) clearApplication() else applyToMeter()
         haptic()
+    }
+
+    fun awaitAutomaticDistance() {
+        waitingForDistance = true
         invalidate()
     }
 
-    private fun previewAdjustment(): FlashAdjustment = FlashExposureMath.adjustment(
-        configuration = configuration,
-        autofocusDistanceMeters = state.distanceMeasurementState.effectiveMetersForFlash,
-        distanceMeasurementState = state.distanceMeasurementState,
-        meteringIso = configuration.iso,
-        ambientEv100 = state.ambientEffectiveEv100,
-        exposureCompensationEv = state.exposureCompEv,
-        lockMode = state.exposureLockMode,
-        lockedApertureStop = state.lockedApertureStop,
-        lockedShutterLogSeconds = state.lockedShutterLogSeconds,
-    )
+    fun applyToMeter() {
+        autoPreviewCancelled = false
+        waitingForDistance = false
+        invalidate()
+        if (configuration.manualDistanceRequired) {
+            listener?.onManualDistanceRequested(configuration, true)
+            return
+        }
+        if (listener?.canApplyFlash(configuration) == false) return
+        applied = true
+        repository.apply(configuration)
+        listener?.onAppliedFlashChanged(configuration)
+    }
+
+    fun clearApplication() {
+        // An explicit cancellation also stops the open calculator from rearming the timeout.
+        autoPreviewCancelled = true
+        waitingForDistance = false
+        applied = false
+        repository.clearApplied()
+        listener?.onAppliedFlashChanged(null)
+        invalidate()
+    }
+
+    private fun previewAdjustment(): FlashAdjustment = previewAdjustmentProvider?.invoke(configuration)
+        ?: state.normalFlashMeterInput().copy(iso = displayedIso)
+            .adjustment(configuration, state.distanceMeasurementState)
 
     private fun currentDistanceLabel(): String {
+        if (configuration.manualDistanceRequired) return localized("手动距离待输入", "Manual distance pending")
         if (!configuration.isAutoDistance) return FlashDistanceScale.label(configuration.distanceMeters)
         val estimate = state.distanceMeasurementState.estimate?.takeIf { it.isCurrent() } ?: return "Auto"
         val source = when (estimate.source) {
@@ -462,6 +509,7 @@ internal class FlashExposureView(
     }
 
     private fun distanceValueLabel(): String {
+        if (configuration.manualDistanceRequired) return localized("待输入", "Enter")
         val estimate = state.distanceMeasurementState.estimate?.takeIf { it.isCurrent() }
         val meters = configuration.distanceMeters
             ?: estimate?.meters
@@ -568,7 +616,7 @@ internal class FlashExposureView(
 
     private fun updateContentDescription() {
         contentDescription = "${formatGn(configuration.guideNumber)} at " +
-            "GN${configuration.guideNumberReferenceIso}, ISO ${configuration.iso}, " +
+            "GN${configuration.guideNumberReferenceIso}, ISO $displayedIso, " +
             "${currentDistanceLabel()}, ${FlashPowerScale.label(configuration.powerDenominator)}"
     }
 

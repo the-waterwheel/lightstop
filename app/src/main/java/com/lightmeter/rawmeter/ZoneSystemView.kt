@@ -82,6 +82,7 @@ class ZoneSystemView(
     )
 
     val session = ZoneMeterSession()
+    internal var flashExposureProvider: (() -> FlashMeterExposure)? = null
     var listener: Listener? = null
 
     private val density get() = layoutDensity(LayoutProfile.METER)
@@ -616,8 +617,16 @@ class ZoneSystemView(
     }
 
     private fun drawExposureRows(canvas: Canvas, g: Geometry) {
-        drawExposureScale(canvas, g.apertureRow, g.lockTrack, "f", session.apertureCoordinate, true)
-        drawExposureScale(canvas, g.shutterRow, g.lockTrack, "s", session.shutterCoordinate, false)
+        val flash = flashExposureProvider?.invoke()
+        val compensated = flash?.isCompensated == true
+        drawExposureScale(
+            canvas, g.apertureRow, g.lockTrack, "f", flash?.apertureCoordinate ?: session.apertureCoordinate,
+            aperture = true, flashCompensated = compensated && state.exposureLockMode == ExposureLockMode.SHUTTER,
+        )
+        drawExposureScale(
+            canvas, g.shutterRow, g.lockTrack, "s", flash?.shutterCoordinate ?: session.shutterCoordinate,
+            aperture = false, flashCompensated = compensated && state.exposureLockMode == ExposureLockMode.APERTURE,
+        )
         drawLock(canvas, g.lockTrack)
     }
 
@@ -628,6 +637,7 @@ class ZoneSystemView(
         title: String,
         centerCoordinate: Double,
         aperture: Boolean,
+        flashCompensated: Boolean,
     ) {
         val background = if (state.isDarkMode || aperture) Color.BLACK else Color.WHITE
         val scaleForeground = when {
@@ -700,6 +710,7 @@ class ZoneSystemView(
         drawCenteredText(canvas, title, titleX, rect.centerY(), paint)
         // Keep the current value more prominent than the neighboring scale labels.
         paint.textSize = 14f * density
+        if (flashCompensated) paint.color = InstrumentStyle.flashCompensatedValue(state.isDarkMode || aperture)
         drawCenteredText(canvas, value, valueX, rect.centerY(), paint)
         val reciprocity = shutterSeconds?.let { ReciprocityMath.calculate(appliedReciprocityMethod, it) }
         if (reciprocity?.needsCorrection == true) {
@@ -1531,16 +1542,19 @@ class ZoneSystemView(
     private fun setLockModeForFraction(fraction: Float) {
         val mode = if (fraction < 0.5f) ExposureLockMode.APERTURE else ExposureLockMode.SHUTTER
         if (mode == state.exposureLockMode) return
+        val flash = flashExposureProvider?.invoke()?.takeIf { it.isCompensated }
+        val ambientTarget = session.selectedExposureEv100(session.iso)
         state.setExposureLockModeFromCoordinates(
             mode,
-            session.apertureCoordinate,
-            session.shutterCoordinate,
+            flash?.apertureCoordinate ?: session.apertureCoordinate,
+            flash?.shutterCoordinate ?: session.shutterCoordinate,
         )
         if (mode == ExposureLockMode.APERTURE) {
             session.setManualAperture(state.lockedApertureStop, snap = false)
         } else {
             session.setManualShutter(state.lockedShutterLogSeconds, snap = false)
         }
+        if (flash != null) session.setExposureEv100(ambientTarget, session.iso, mode)
         haptic()
         listener?.onControlsChanged(false)
     }
@@ -1721,9 +1735,11 @@ class ZoneSystemView(
         }
     }
 
-    fun currentApertureCoordinate(): Double = session.apertureCoordinate
+    fun currentApertureCoordinate(): Double =
+        flashExposureProvider?.invoke()?.apertureCoordinate ?: session.apertureCoordinate
 
-    fun currentShutterCoordinate(): Double = session.shutterCoordinate
+    fun currentShutterCoordinate(): Double =
+        flashExposureProvider?.invoke()?.shutterCoordinate ?: session.shutterCoordinate
 
     fun currentMeanEv100(): Double? = if (session.markers.any { it.ev100 != null }) {
         session.weightedMeanEv100()

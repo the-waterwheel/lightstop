@@ -6,9 +6,9 @@ plugins {
 }
 
 // AGP's bundle resource shrinker expects one output. Android Studio requests bundleRelease
-// when producing an AAB; keep ABI splits for APK builds and disable them for bundle tasks.
+// when producing an AAB. APK builds only split by ABI with -PsplitApks=true.
 val requestedAppBundle = gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
-val buildAbiSplits = !requestedAppBundle && providers.gradleProperty("splitApks").map { it.toBooleanStrict() }.orElse(true).get()
+val buildAbiSplits = !requestedAppBundle && providers.gradleProperty("splitApks").map { it.toBooleanStrict() }.orElse(false).get()
 val uiPreview = providers.gradleProperty("uiPreview").map { it.toBooleanStrict() }.orElse(false).get()
 
 android {
@@ -28,8 +28,8 @@ android {
         applicationId = "com.lightmeter.rawmeter"
         minSdk = 28
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.7.1"
+        versionCode = 15
+        versionName = "0.7.2"
         testInstrumentationRunner = "com.lightmeter.rawmeter.DeviceMeteringInstrumentation"
 
         externalNativeBuild {
@@ -43,7 +43,7 @@ android {
         }
     }
 
-    // Default to smaller per-ABI downloads; retain a universal APK for distribution fallback.
+    // Include the universal APK even when separate ABI packages are requested.
     splits {
         abi {
             isEnable = buildAbiSplits

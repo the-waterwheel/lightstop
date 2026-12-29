@@ -1293,7 +1293,6 @@ class MainActivity : Activity(), CameraControllerCallback {
                 "meters=${state.estimate?.meters} confidence=${state.estimate?.confidence} " +
                 "focus=${state.focusObservation != null} motion=${state.motionObservation != null} reason=${state.diagnosticReason}")
         }
-        this.state.distanceMeasurementState = state
         meterLayout.onDistanceStateChanged(state)
         if (this.state.showDistanceOnMeter && !meterLayout.isFlashAutomaticDistanceEnabled() &&
             !meterLayout.isDepthOfFieldAutomaticDistanceEnabled()) return
@@ -1474,8 +1473,13 @@ class MainActivity : Activity(), CameraControllerCallback {
         if (meterLayout.isAutoMode && meterLayout.autoSession.rawPending) {
             state.measuring = false
             val restoreRaw=meterLayout.autoSession.manualUsesRaw
-            if (!meterLayout.autoSession.finishManual(reading))
-                meterLayout.autoSession.fail(localized("未获得有效的手动读数，请重试", "No valid manual reading; retry"))
+            if (meterLayout.autoSession.finishManual(reading)) {
+                meterLayout.onFlashMeterReadingChanged()
+            } else {
+                val message = localized("未获得有效的手动读数，请重试", "No valid manual reading; retry")
+                meterLayout.autoSession.fail(message)
+                meterLayout.onFlashMeteringError(message)
+            }
             if(restoreRaw) cameraController.finishCalibrationSession()
             meterLayout.persistClearOptions()
             updateAutoMetering()
@@ -1493,7 +1497,7 @@ class MainActivity : Activity(), CameraControllerCallback {
             // capture, but must not keep the measurement indicator spinning.
             state.measuring = false
             state.lastReading = reading
-            meterLayout.completeZoneMeasurement(reading)
+            if (meterLayout.completeZoneMeasurement(reading) != null) meterLayout.onFlashMeterReadingChanged()
             if (!zoneCameraRestorePending) {
                 meterLayout.resumeZoneVisualTrackingAfterMetering()
             }
@@ -1503,6 +1507,7 @@ class MainActivity : Activity(), CameraControllerCallback {
         }
         state.measuring = false
         state.acceptNormalReading(reading)
+        meterLayout.onFlashMeterReadingChanged()
         state.transientMessage = when {
             reading.evaluative != null -> EvaluativeMeteringPresentation.message(reading.evaluative, state.menuLanguage)
             reading.source != MeteringSource.RAW ->
@@ -1534,6 +1539,7 @@ class MainActivity : Activity(), CameraControllerCallback {
     override fun onZoneMeteringBatchResult(results: List<ZoneMeteringResult>) {
         if (!activityResumed || !zoneRemeasureActive) return
         zoneRemeasureUpdated = meterLayout.completeZoneRemeasureBatch(results)
+        if (zoneRemeasureUpdated > 0) meterLayout.onFlashMeterReadingChanged()
         if (!zoneCameraRestorePending) {
             meterLayout.resumeZoneVisualTrackingAfterMetering()
         }
@@ -1551,6 +1557,7 @@ class MainActivity : Activity(), CameraControllerCallback {
 
     override fun onMeteringError(message: String) {
         if (!activityResumed) return
+        if (!calibrationCoordinator.isActive) meterLayout.onFlashMeteringError(message)
         if (meterLayout.isAutoMode && meterLayout.autoSession.rawPending) {
             state.measuring = false
             val restoreRaw=meterLayout.autoSession.manualUsesRaw
@@ -1645,6 +1652,7 @@ class MainActivity : Activity(), CameraControllerCallback {
     override fun onContinuousMeterReading(reading: MeterReading) {
         if (!activityResumed || !meterLayout.isAutoMode || meterLayout.isClearTransitionInProgress) return
         if (meterLayout.autoSession.accept(reading)) {
+            meterLayout.onFlashMeterReadingChanged()
             meterLayout.autoView.invalidate()
             updateExposurePreviewFromMeter()
         }
@@ -1662,6 +1670,7 @@ class MainActivity : Activity(), CameraControllerCallback {
         if (!activityResumed || !meterLayout.isAutoMode || meterLayout.isClearTransitionInProgress || !meterLayout.autoSession.continuousMetering ||
             meterLayout.autoSession.locked || meterLayout.autoSession.rawPending) return
         meterLayout.autoSession.fail(message)
+        meterLayout.onFlashMeteringError(message)
         meterLayout.autoView.invalidate()
     }
 

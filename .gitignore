@@ -20,3 +20,23 @@ keystore.properties
 *.keystore
 Thumbs.db
 .DS_Store
+
+# Local signing and distribution files
+*.apk
+*.aab
+*.idsig
+*.apks
+*.p12
+*.pfx
+*.pem
+*.key
+*.kstore
+*.keystore.*
+*.jks.*
+key.properties
+signing.properties
+secrets.properties
+.env
+.env.*
+/app/release/
+/app/debug/

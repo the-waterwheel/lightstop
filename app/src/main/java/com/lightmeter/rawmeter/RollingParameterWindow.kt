@@ -14,6 +14,7 @@ internal class RollingParameterWindow {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply {textAlign=Paint.Align.CENTER;typeface=Typeface.DEFAULT_BOLD}
     private var target=Double.NaN
     private var interval=0.0
+    private var lastCenterFormat: ((Double) -> String)? = null
     private data class Glyph(val label:String,val position:Float,val opacity:Float)
     private var fromGlyphs=emptyList<Glyph>()
     private var toLabels=emptyList<String>()
@@ -22,7 +23,7 @@ internal class RollingParameterWindow {
     private val durationMs=220L
 
     fun draw(canvas:Canvas,rect:RectF,value:Double?,step:Double,density:Float,color:Int,
-        format:(Double)->String,invalidate:()->Unit) {
+        format:(Double)->String,invalidate:()->Unit,centerColor:Int=color,centerFormat:(Double)->String=format) {
         if(value==null || !value.isFinite()) {
             target=Double.NaN;fromGlyphs=emptyList();toLabels=emptyList()
             paint.color=color;paint.alpha=255;paint.textSize=21*density
@@ -30,8 +31,9 @@ internal class RollingParameterWindow {
             return
         }
         val now=SystemClock.uptimeMillis()
-        if(value!=target || interval!=step) {
-            val labels=listOf(format(value-step),format(value),format(value+step))
+        if(value!=target || interval!=step || lastCenterFormat !== centerFormat) {
+            val labels=listOf(format(value-step),centerFormat(value),format(value+step))
+            lastCenterFormat=centerFormat
             if(labels!=toLabels || interval!=step) {
                 val initialized=target.isFinite()
                 // Capture the currently visible glyph positions, including a partially finished
@@ -52,7 +54,8 @@ internal class RollingParameterWindow {
             paint.textSize=(10+11*prominence)*density
             val measured=paint.measureText(value)
             if(measured>rect.width()-8*density) paint.textSize*=(rect.width()-8*density).coerceAtLeast(1f)/measured
-            paint.color=color;paint.alpha=((.48f+.52f*prominence)*opacity*255).toInt()
+            paint.color=if(abs(position)<.5f)centerColor else color
+            paint.alpha=((.48f+.52f*prominence)*opacity*255).toInt()
             val y=rect.centerY()+position*pitch
             canvas.drawText(value,rect.centerX(),y-(paint.ascent()+paint.descent())/2,paint)
         }
